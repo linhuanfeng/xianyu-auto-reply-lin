@@ -13,6 +13,7 @@ from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from email.mime.image import MIMEImage
 from email.mime.application import MIMEApplication
+from email.utils import formatdate, make_msgid
 from typing import Any, Dict, Optional
 
 from loguru import logger
@@ -102,6 +103,7 @@ async def send_email_notification(
     trigger_operation: str | None = None,
     client_ip: Optional[str] = None,
     record_log: bool = True,
+    subject: str = "闲鱼自动回复通知",
 ) -> bool:
     """发送邮件通知
 
@@ -184,7 +186,9 @@ async def send_email_notification(
         msg = MIMEMultipart()
         msg['From'] = email_user
         msg['To'] = recipient_email
-        msg['Subject'] = "闲鱼自动回复通知"
+        msg['Subject'] = subject
+        msg['Date'] = formatdate(localtime=True)
+        msg['Message-ID'] = make_msgid(domain=email_user.rsplit('@', 1)[-1])
         msg.attach(MIMEText(message, 'plain', 'utf-8'))
 
         if attachment_path and os.path.exists(attachment_path):
@@ -217,8 +221,9 @@ async def send_email_notification(
                     msg,
                     smtp_use_tls,
                 )
-                logger.info(f"📱 邮件通知发送成功: {recipient_email}")
-                await _record(True, f"邮件通知发送成功: {recipient_email}")
+                accepted = f"SMTP 已接受邮件，Message-ID: {msg['Message-ID']}"
+                logger.info(accepted)
+                await _record(True, accepted)
                 return True
             except smtplib.SMTPServerDisconnected as exc:
                 last_exc = exc

@@ -215,7 +215,7 @@ export const defaultTemplates: Record<NotifyType, string> = {
 
 export const notifyTypeHints: Record<NotifyType, string> = {
   chat: '买家每发一条消息都推送，使用频率较高',
-  delivery: '每次自动发货结果推送一次',
+  delivery: '推送自动发货结果。邮件渠道还会接收自动续售失败、暂停和待对账提醒',
   account: '账号掉线、Cookie 到期或 Token 刷新失败时推送',
   monitor: '监控任务首次采集到符合筛选条件的商品时推送',
 }

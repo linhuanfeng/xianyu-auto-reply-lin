@@ -129,7 +129,7 @@ async def test_notification_channel(
                     result_message=f"邮件通知渠道配置解析失败: {error}",
                 )
             raise
-        logger.info(f"📱 测试通知渠道: {channel_type}, 配置: {config_data}")
+        logger.info("测试通知渠道 id={} type={}", channel_id, channel_type)
         
         ok = await dispatch_notification(
             channel_type, config_data, test_message,
@@ -144,7 +144,8 @@ async def test_notification_channel(
             )
 
         logger.info(f"📱 测试通知发送成功: {channel.name}")
-        return ApiResponse(success=True, message="测试消息发送成功")
+        message = "SMTP 已接受测试邮件，请检查收件箱和垃圾邮件" if channel_type == "email" else "测试消息发送成功"
+        return ApiResponse(success=True, message=message)
         
     except Exception as e:
         logger.exception(f"📱 测试通知发送失败: {str(e)}")

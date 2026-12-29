@@ -2477,6 +2477,7 @@ class DatabaseInitializer:
             ("email_trigger_operation", "test_email", "测试邮件", 40),
             ("email_trigger_operation", "withdraw_notification", "提现通知邮件", 50),
             ("email_trigger_operation", "notification_channel_test", "通知渠道测试邮件", 60),
+            ("email_trigger_operation", "auto_relist_failure", "自动续售异常提醒", 80),
             # 邮件发送结果
             ("email_send_result", "success", "成功", 10),
             ("email_send_result", "failure", "失败", 20),

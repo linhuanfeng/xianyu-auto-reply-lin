@@ -11,6 +11,7 @@ from sqlalchemy import or_, select, update
 from common.db.session import async_session_maker
 from common.models.auto_relist_event import AutoRelistEvent
 from common.models.auto_relist_rule import AutoRelistRule
+from common.services.auto_relist_alert import notify_relist_failure
 from common.utils.time_utils import get_beijing_now_naive
 
 
@@ -62,10 +63,15 @@ class AutoRelistLifecycleMixin:
                 ).limit(self.batch_size * 2)
             )
             events = result.scalars().all()
+            alerts = []
             for event in events:
-                await self._recover_one_expired_event(session, event, now)
+                if await self._recover_one_expired_event(session, event, now):
+                    if event.status in {"unknown", "failed"}:
+                        alerts.append(event)
             if events:
                 await session.commit()
+            for event in alerts:
+                await notify_relist_failure(event)
 
     async def _list_due_events(self) -> list[int]:
         """读取当前到期且未被租约占用的事件 ID。"""
@@ -124,6 +130,10 @@ class AutoRelistLifecycleMixin:
             event_result_unknown = 0
             event_publish_state = "not_started"
             event_next_retry_at = now
+            if event.attempt_count >= self.max_retries:
+                event_status = "failed"
+                event_next_retry_at = None
+                error_message = "检查任务超时，已达到尝试上限"
         else:
             error_message = "任务租约已过期，发布结果需要对账"
             event_status = "unknown"
@@ -254,6 +264,7 @@ class AutoRelistLifecycleMixin:
             )
         )
         await session.commit()
+        await notify_relist_failure(event)
 
     @staticmethod
     def _release_event_lease(event: AutoRelistEvent) -> None:
@@ -349,8 +360,10 @@ class AutoRelistLifecycleMixin:
         await session.refresh(event)
         return True
 
-    async def _schedule_retry(self, session, event, rule, message: str) -> None:
+    async def _schedule_retry(self, session, event, rule, message: str, *, rejected: bool = False) -> None:
         """记录可再次发布的失败并按尝试次数安排退避重试。"""
+        # 提交后只有明确失败才能重新发布。其余异常保留租约，由过期恢复流程对账。
+        allowed = ["publishing"] if rejected else ["claimed", "checking"]
         now = get_beijing_now_naive()
         delays = (60, 300, 900)
         attempt = max(1, int(event.attempt_count or 0))
@@ -366,13 +379,15 @@ class AutoRelistLifecycleMixin:
         claim_token = event.claim_token
         statement = update(AutoRelistEvent).where(
             AutoRelistEvent.id == event.id,
-            AutoRelistEvent.status.in_(["claimed", "checking", "publishing"]),
+            AutoRelistEvent.status.in_(allowed),
+            AutoRelistEvent.publish_item_id.is_(None),
         )
         if claim_token:
             statement = statement.where(AutoRelistEvent.claim_token == claim_token)
         result = await session.execute(
             statement.values(
                 status=event_status,
+                publish_state="not_started",
                 next_retry_at=next_retry_at,
                 error_message=error_message,
                 claim_token=None,
@@ -401,6 +416,8 @@ class AutoRelistLifecycleMixin:
             )
         )
         await session.commit()
+        if event_status == "failed":
+            await notify_relist_failure(event)
 
     async def _schedule_migration_retry(self, session, event, rule, message: str) -> None:
         """记录已发布商品的本地关联迁移失败，仅重试迁移而不再次发布。"""

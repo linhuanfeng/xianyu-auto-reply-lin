@@ -25,6 +25,7 @@ from common.services.item_service import ItemService
 from common.services.product_material_price import resolve_material_publish_price
 from common.services.publish_execution_service import execute_single_publish
 from common.services.auto_relist_lifecycle import AutoRelistLifecycleMixin
+from common.services.auto_relist_alert import notify_relist_failure
 from common.services.auto_relist_utils import (
     build_publish_request_id,
     material_to_publish_data,
@@ -370,6 +371,7 @@ class AutoRelistTask(AutoRelistLifecycleMixin, AutoRelistDiscoveryMixin):
             publish_request_id = event.publish_request_id or build_publish_request_id(
                 event.rule_id, event.order_no, event.old_item_id
             )
+            publish_data = resolve_material_publish_price(material_to_publish_data(material))
             transition = await session.execute(
                 update(AutoRelistEvent)
                 .where(
@@ -389,20 +391,20 @@ class AutoRelistTask(AutoRelistLifecycleMixin, AutoRelistDiscoveryMixin):
                 return
             await session.commit()
             await session.refresh(event)
-            publish_data = resolve_material_publish_price(
-                material_to_publish_data(material)
-            )
-            result = await execute_single_publish(
-                session=session,
-                user_id=event.user_id,
-                account_id=event.account_id,
-                item_data=publish_data,
-                static_root=Path(self.static_dir),
-                publish_request_id=event.publish_request_id,
-                source_event_id=event.id,
-            )
-            lease_alive = await self._renew_event_lease(event.id, claim_token)
-            if result.get("unknown"):
+            try:
+                result = await execute_single_publish(
+                    session=session,
+                    user_id=event.user_id,
+                    account_id=event.account_id,
+                    item_data=publish_data,
+                    static_root=Path(self.static_dir),
+                    publish_request_id=event.publish_request_id,
+                    source_event_id=event.id,
+                )
+            except Exception as exc:
+                # 已进入发布调用，异常不代表平台没有创建商品。
+                result = {"unknown": True, "message": f"发布中断，请人工核对在售商品（{type(exc).__name__}）"}
+            if result.get("unknown") or bool(result.get("success")) != bool(str(result.get("item_id") or "").strip()):
                 possible_item_id = str(result.get("item_id") or "").strip()
                 unknown_message = result.get("message") or "发布结果未知，请人工对账"
                 if not await self._persist_unknown_publish_result(
@@ -429,12 +431,16 @@ class AutoRelistTask(AutoRelistLifecycleMixin, AutoRelistDiscoveryMixin):
                     )
                 )
                 await session.commit()
+                await notify_relist_failure(event)
                 return
             new_item_id = str(result.get("item_id") or "").strip()
             if not result.get("success") or not new_item_id:
-                if not lease_alive:
+                if not await self._renew_event_lease(event.id, claim_token):
                     return
-                await self._schedule_retry(session, event, rule, f"重新发布失败：{result.get('message') or '未返回新商品 ID'}")
+                await self._schedule_retry(
+                    session, event, rule, f"重新发布失败：{result.get('message') or '未返回新商品 ID'}",
+                    rejected=True,
+                )
                 return
             if not await self._persist_publish_result(session, event, claim_token, new_item_id):
                 return

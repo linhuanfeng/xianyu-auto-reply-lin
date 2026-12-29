@@ -102,7 +102,7 @@ export function NotificationChannels() {
     try {
       const result = await testNotificationChannel(id)
       if (result.success) {
-        addToast({ type: 'success', message: '测试消息发送成功' })
+        addToast({ type: 'success', message: result.message || '测试消息发送成功' })
       } else {
         addToast({ type: 'error', message: result.message || '测试失败' })
       }
